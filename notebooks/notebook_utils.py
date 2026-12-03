@@ -128,67 +128,152 @@ def pert_psuedobulked_mean(adata, barcodes, pert_col):
     return Y, b
 
 #----------------------------  Ahlmann-Eltze et al linear baseline -------------------------
-def linear_baseline(fold, 
+def linear_baseline(fold,
                     adata,
-                    pert_col: str, 
-                    author: str, 
-                    seed: int = 888):
+                    pert_col: str,
+                    author: str,
+                    seed: int = 888,
+                    categorical_covariate: bool = False,
+                    categorical_col: str = None):
     """
-    Emulates the linear baseline in Ahlmann-Eltze et al (https://doi.org/10.1038/s41592-025-02772-6). 
-    
+    Emulates the linear baseline in Ahlmann-Eltze et al (https://doi.org/10.1038/s41592-025-02772-6).
+
     The following differences:
-    - Because the gene embedding `G` is calculated on TF activity, it cannot be directly used for the perturbation embedding `P`. 
-    Instead, `P` is retrieved from the GO Embedding as in  Csendes et al (https://doi.org/10.1186/s12864-025-11600-2)
+    - Because the gene embedding `G` is calculated on TF activity, it cannot be directly used for the perturbation embedding `P`.
+    Instead, `P` is retrieved from the GO Embedding as in Csendes et al (https://doi.org/10.1186/s12864-025-11600-2)
+
+    categorical_covariate = False retains the original baseline and output.
+    If True, categorical_col identifies the category in adata.obs. Shared G and W
+    are fitted to category-centered training profiles, then category-specific
+    residual corrections are added. 
     """
 
     split = get_split(fold = fold, author = author)
 
     # fit the linear model
-    Y_train, b_train = pert_psuedobulked_mean(adata = adata, barcodes = split['train_barcodes'], pert_col = pert_col)
+    if categorical_covariate:
+        if categorical_col is None:
+            raise ValueError('categorical_col is required when categorical_covariate is True')
+        if categorical_col not in adata.obs.columns:
+            raise ValueError(f'{categorical_col} is not a column in adata.obs')
+
+        train_obs = adata[split['train_barcodes'], :].obs
+        test_obs = adata[split['test_barcodes'], :].obs
+        if train_obs[categorical_col].isna().any() or test_obs[categorical_col].isna().any():
+            raise ValueError(f'{categorical_col} contains missing values in the train or test cells')
+
+        train_categories = train_obs[categorical_col].unique().tolist()
+        test_categories = test_obs[categorical_col].unique().tolist()
+        unseen_categories = [category for category in test_categories if category not in train_categories]
+        if unseen_categories:
+            raise ValueError(f'Categories in the test set have no training cells: {unseen_categories}')
+
+        Y_train_c = {}
+        b_train_c = {}
+        for category in train_categories:
+            barcodes = train_obs.index[train_obs[categorical_col] == category].tolist()
+            Y_c, b_c = pert_psuedobulked_mean(adata = adata, barcodes = barcodes, pert_col = pert_col)
+            observed_perts = train_obs.loc[barcodes, pert_col].unique()
+            Y_c = Y_c.loc[:, Y_c.columns.isin(observed_perts)]
+            Y_train_c[category] = Y_c
+            b_train_c[category] = b_c
+
+        # pool category-centered profiles for the shared G and W
+        Y_train = pd.concat(
+            {category: Y_train_c[category].subtract(b_train_c[category], axis = 0)
+             for category in train_categories},
+            axis = 1,
+            names = [categorical_col, pert_col]
+        )
+        b_train = pd.Series(0.0, index = Y_train.index) # profiles are already centered
+    else:
+        Y_train, b_train = pert_psuedobulked_mean(adata = adata, barcodes = split['train_barcodes'], pert_col = pert_col)
 
     # McCauley has 6 perturbations, Kang has 2
     if author == 'McCauley':
-        author_n_components = 2 
+        author_n_components = 2
+        pert_map = {'CTRL': 'perturbation_control'}
     elif author == 'Kang':
         author_n_components = 1
+        pert_map = {'CTRL': 'perturbation_control', 'STIM': 'IFNB1'}
+
     G = PCA(n_components=author_n_components, random_state = seed).fit_transform(Y_train)
     G = pd.DataFrame(G, index = Y_train.index)
-
     go_pca = load_csendes_go_pert_embedding(seed = seed)
-    
-    # don't need to subset to train because all perturbations are present in training with the way we split
-    if author == 'McCauley':
-        pert_map = {'CTRL': 'perturbation_control'}
-        perts = adata.obs[pert_col].cat.rename_categories(pert_map).cat.categories.tolist()
-    elif author == 'Kang':
-        pert_map = {'CTRL': 'perturbation_control', 'STIM': 'IFNB1'}
-        perts = adata.obs[pert_col].cat.rename_categories(pert_map).cat.categories.tolist()
 
-        
-    assert Y_train.columns.tolist() == pd.Series(perts).replace({v:k for k,v in pert_map.items()}).tolist(), 'Y and P must be in the same order'
+    if categorical_covariate:
+        perts = [pert_map.get(pert, pert) for pert in Y_train.columns.get_level_values(pert_col)]
+    else:
+        # all perturbations are present in training with the original split
+        perts = adata.obs[pert_col].cat.rename_categories(pert_map).cat.categories.tolist()
+        assert Y_train.columns.tolist() == pd.Series(perts).replace({v:k for k,v in pert_map.items()}).tolist(), 'Y and P must be in the same order'
 
     P_train = go_pca.loc[perts, :]
 
-    lambda_reg = 0.1 # as in Ahlmann-Eltze
+    lambda_reg = 0.1 # as in Ahlmann-Eltze; also regularizes delta_W
     resid = Y_train.values - b_train.values.reshape(-1,1)
-    G_arr = G.values  # Convert DataFrame to numpy array
+    G_arr = G.values
     P_arr = P_train.values
-    W = (np.linalg.inv(G_arr.T @ G_arr + lambda_reg * np.eye(G_arr.shape[1])) 
-         @ G_arr.T 
-         @ resid 
-         @ P_arr 
+    G_ridge_inv = np.linalg.inv(G_arr.T @ G_arr + lambda_reg * np.eye(G_arr.shape[1]))
+    W = (G_ridge_inv
+         @ G_arr.T
+         @ resid
+         @ P_arr
          @ np.linalg.inv(P_arr.T @ P_arr + lambda_reg * np.eye(P_arr.shape[1])))
 
-    if author == 'McCauley':
-        test_perts = adata[split['test_barcodes'], :].obs[pert_col].cat.rename_categories({'CTRL': 'perturbation_control'}).cat.categories.tolist()
-    elif author == 'Kang':
-        pert_map = {'CTRL': 'perturbation_control', 'STIM': 'IFNB1'}
-        test_perts = adata[split['test_barcodes'], :].obs['stim'].cat.rename_categories(pert_map).cat.categories.tolist()
+    if categorical_covariate:
+        test_perts = [pert_map.get(pert, pert) for pert in test_obs[pert_col].unique()]
+        P_test = go_pca.loc[test_perts, :]
+    else:
+        if author == 'McCauley':
+            test_perts = adata[split['test_barcodes'], :].obs[pert_col].cat.rename_categories({'CTRL': 'perturbation_control'}).cat.categories.tolist()
+        elif author == 'Kang':
+            test_perts = adata[split['test_barcodes'], :].obs['stim'].cat.rename_categories(pert_map).cat.categories.tolist()
+        P_test = P_train.loc[test_perts, :]
 
-    P_test = P_train.loc[test_perts, :]
-    y_pred = (G_arr @ W @ P_test.T.values) +  b_train.values.reshape(-1,1)
+    y_pred = (G_arr @ W @ P_test.T.values) + b_train.values.reshape(-1,1)
     y_pred = pd.DataFrame(y_pred, index = Y_train.index, columns = P_test.index)
-    
+
+    # add the category-specific baseline and residual correction only when enabled
+    if categorical_covariate:
+        y_pred_categories = []
+        for category in test_categories:
+            Y_c = Y_train_c[category]
+            b_c = b_train_c[category]
+            train_perts = [pert_map.get(pert, pert) for pert in Y_c.columns]
+            P_c_arr = go_pca.loc[train_perts, :].values
+
+            R_c = Y_c.values - b_c.values.reshape(-1,1) - G_arr @ W @ P_c_arr.T
+            delta_W = (G_ridge_inv
+                       @ G_arr.T
+                       @ R_c
+                       @ P_c_arr
+                       @ np.linalg.inv(P_c_arr.T @ P_c_arr + lambda_reg * np.eye(P_c_arr.shape[1])))
+
+            category_test_perts = test_obs.loc[test_obs[categorical_col] == category, pert_col].unique()
+            test_perts = [pert_map.get(pert, pert) for pert in category_test_perts]
+            P_test_c = go_pca.loc[test_perts, :]
+            y_pred_c = (y_pred.loc[:, test_perts].values
+                        + G_arr @ delta_W @ P_test_c.T.values
+                        + b_c.values.reshape(-1,1))
+            y_pred_c = pd.DataFrame(
+                y_pred_c,
+                index = Y_train.index,
+                columns = pd.MultiIndex.from_product(
+                    [[category], P_test_c.index], names = [categorical_col, pert_col]
+                )
+            )
+            y_pred_categories.append(y_pred_c)
+
+        if y_pred_categories:
+            y_pred = pd.concat(y_pred_categories, axis = 1)
+        else:
+            y_pred = pd.DataFrame(
+                index = Y_train.index,
+                columns = pd.MultiIndex.from_arrays([[], []], names = [categorical_col, pert_col]),
+                dtype = float
+            )
+
     return y_pred
 
 
