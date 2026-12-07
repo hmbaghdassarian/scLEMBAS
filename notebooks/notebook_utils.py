@@ -292,7 +292,7 @@ def assert_rows_equal_within_type2(df: pd.DataFrame, sep="^", atol=1e-5, rtol=1e
     return all_ok
 
 
-def pb_y_pred(fold, author, baseline_type: Literal['RF', 'linear', 'mean'], tf_adata, pert_col):
+def pb_y_pred(fold, author, baseline_type: Literal['RF', 'linear', 'linearCT', 'mean'], tf_adata, pert_col):
     '''Gets the formatted y_predictions for the psuedobulk baselines.'''
 
     split = get_split(fold, author)
@@ -318,6 +318,22 @@ def pb_y_pred(fold, author, baseline_type: Literal['RF', 'linear', 'mean'], tf_a
         for test_cond in y_pred_baseline_condition.index:
             y_pred_baseline_condition.loc[test_cond, :] = y_pred_baseline_pert.loc[test_cond.split('^')[1], :].values
             y_pred_baseline_condition = y_pred_baseline_condition.astype(np.float64)
+            
+    elif baseline_type == 'linearCT':
+        y_pred_baseline_condition = y_pred_baseline_pert.iloc[1:].astype(np.float64).T.copy()
+
+        cell_types = y_pred_baseline_pert.columns.astype(str).str.replace(
+            r"\.\d+$", "", regex=True
+        )
+        perturbations = y_pred_baseline_pert.iloc[0].astype(str)
+        if author == 'Kang':
+            perturbations = perturbations.map({'perturbation_control': 'CTRL', 'IFNB1': 'STIM'})
+
+        y_pred_baseline_condition.index = [
+            f"{ct}^{pert}" for ct, pert in zip(cell_types, perturbations)
+        ]
+        y_pred_baseline_condition = y_pred_baseline_condition.loc[split['test_conds'], :].copy()
+        y_pred_baseline_condition.index.name = None
 
     elif baseline_type == 'mean':
         test_perts = sorted({test_cond.split('^')[1] for test_cond in split['test_conds']})
@@ -330,8 +346,9 @@ def pb_y_pred(fold, author, baseline_type: Literal['RF', 'linear', 'mean'], tf_a
         for idx in y_pred_baseline_condition.index:
             y_pred_baseline_condition.loc[idx, :] = y_pred_baseline['0'].values
             y_pred_baseline_condition = y_pred_baseline_condition.astype(np.float64)
-
-    assert assert_rows_equal_within_type2(y_pred_baseline_condition, atol = 1e-5, rtol = 1e-8), 'Condition baselines should be the same across perturbations'
+            
+    if baseline_type != 'linearCT':
+        assert assert_rows_equal_within_type2(y_pred_baseline_condition, atol = 1e-5, rtol = 1e-8), 'Condition baselines should be the same across perturbations'
     
     return y_pred_baseline_pert, y_pred_baseline_condition
 
