@@ -144,8 +144,9 @@ def linear_baseline(fold,
 
     categorical_covariate = False retains the original baseline and output.
     If True, categorical_col identifies the category in adata.obs. Shared G and W
-    are fitted to category-centered training profiles, then category-specific
-    residual corrections are added. 
+    are fitted to category-centered training profiles and matching centered
+    perturbation embeddings, then category-specific residual corrections are added.
+    Test embeddings are centered using each category's training mean.
     """
 
     split = get_split(fold = fold, author = author)
@@ -209,6 +210,11 @@ def linear_baseline(fold,
         assert Y_train.columns.tolist() == pd.Series(perts).replace({v:k for k,v in pert_map.items()}).tolist(), 'Y and P must be in the same order'
 
     P_train = go_pca.loc[perts, :]
+    if categorical_covariate:
+        # center P over the same perturbations used to center each category's Y
+        P_train = P_train.copy()
+        P_train.index = Y_train.columns
+        P_train = P_train - P_train.groupby(level = categorical_col, sort = False).transform('mean')
 
     lambda_reg = 0.1 # as in Ahlmann-Eltze; also regularizes delta_W
     resid = Y_train.values - b_train.values.reshape(-1,1)
@@ -242,6 +248,8 @@ def linear_baseline(fold,
             b_c = b_train_c[category]
             train_perts = [pert_map.get(pert, pert) for pert in Y_c.columns]
             P_c_arr = go_pca.loc[train_perts, :].values
+            P_c_mean = P_c_arr.mean(axis = 0, keepdims = True)
+            P_c_arr = P_c_arr - P_c_mean
 
             R_c = Y_c.values - b_c.values.reshape(-1,1) - G_arr @ W @ P_c_arr.T
             delta_W = (G_ridge_inv
@@ -253,8 +261,9 @@ def linear_baseline(fold,
             category_test_perts = test_obs.loc[test_obs[categorical_col] == category, pert_col].unique()
             test_perts = [pert_map.get(pert, pert) for pert in category_test_perts]
             P_test_c = go_pca.loc[test_perts, :]
-            y_pred_c = (y_pred.loc[:, test_perts].values
-                        + G_arr @ delta_W @ P_test_c.T.values
+            # use this category's training mean to center test embeddings too
+            P_test_c_arr = P_test_c.values - P_c_mean
+            y_pred_c = (G_arr @ (W + delta_W) @ P_test_c_arr.T
                         + b_c.values.reshape(-1,1))
             y_pred_c = pd.DataFrame(
                 y_pred_c,
@@ -275,7 +284,6 @@ def linear_baseline(fold,
             )
 
     return y_pred
-
 
 #---------------------------- baseline prediction formatting -------------------------
 def assert_rows_equal_within_type2(df: pd.DataFrame, sep="^", atol=1e-5, rtol=1e-8, equal_nan=True):
