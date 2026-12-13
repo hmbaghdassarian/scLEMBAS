@@ -10,10 +10,27 @@ fi
 export PYTHONNOUSERSITE=1
 export JAX_PLATFORMS=cpu
 
+command -v git >/dev/null
+command -v mamba >/dev/null
+sha256sum -c SHA256SUMS
+
 python - <<'PY'
-import platform, sys
+import json, os, platform, sys
+from pathlib import Path
 assert sys.version_info[:3] == (3, 10, 16), sys.version
 assert platform.system() == "Linux" and platform.machine() == "x86_64"
+assert Path(sys.prefix).resolve() == Path(os.environ["CONDA_PREFIX"]).resolve()
+conflicts = []
+for path in (Path(sys.prefix) / "conda-meta").glob("*.json"):
+    name = json.loads(path.read_text()).get("name", "")
+    if name in {"pytorch", "pytorch-gpu", "libtorch", "libcusparse", "libnvjitlink",
+                "cudatoolkit", "cudnn", "nccl", "cusparselt"} or name.startswith("cuda-"):
+        conflicts.append(name)
+if conflicts:
+    raise SystemExit("Use the fresh environment.yml runtime; Conda GPU packages found: "
+                     + ", ".join(sorted(conflicts)))
+if "nvjitlink" in os.environ.get("LD_PRELOAD", "").lower():
+    raise SystemExit("Remove the temporary nvJitLink LD_PRELOAD override before installing.")
 print("Installing into:", sys.executable)
 PY
 
@@ -50,7 +67,7 @@ directory = KernelSpecManager().get_kernel_spec("cpa").resource_dir
 path = Path(directory) / "kernel.json"
 data = json.loads(path.read_text())
 data.setdefault("env", {}).update({
-    "JAX_PLATFORMS": "cpu", "PYTHONNOUSERSITE": "1"
+    "JAX_PLATFORMS": "cpu", "PYTHONNOUSERSITE": "1", "LD_PRELOAD": ""
 })
 if "-s" not in data["argv"]:
     data["argv"].insert(1, "-s")

@@ -188,10 +188,20 @@ def train_model(fold):
 
 
     n_batches = 22
+    n_train = len(model.train_indices)
+    if n_train < 2:
+        raise ValueError('BatchNorm requires at least two training cells')
     batch_size = max(
-        1,
-        int(np.round(len(split["train_barcodes"]) / n_batches)),
+        2,
+        int(np.round(n_train / n_batches)),
     )
+    # Keep all cells and avoid a one-cell final batch with BatchNorm.
+    while n_train % batch_size == 1:
+        batch_size += 1
+
+    print('Training cells: {} | Batch size: {} | Final batch size: {}'.format(
+        n_train, batch_size, n_train % batch_size or batch_size
+    ))
 
 
     n_epochs = 600 # 20

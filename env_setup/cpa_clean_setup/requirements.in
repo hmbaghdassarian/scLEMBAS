@@ -44,3 +44,4 @@ fsspec==2024.2.0
 packaging==24.2
 torch==2.7.1+cu128
 torchaudio==2.7.1+cu128
+geomloss==0.3.1

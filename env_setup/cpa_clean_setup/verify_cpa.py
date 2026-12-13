@@ -1,4 +1,4 @@
-"""Check imports, H5AD reading, training, final weights, and checkpoint reload."""
+"""Check imports, EMD, H5AD, training, final weights, and checkpoint reload."""
 import argparse
 import importlib.metadata as metadata
 import os
@@ -9,7 +9,11 @@ os.environ.setdefault("JAX_PLATFORMS", "cpu")
 parser = argparse.ArgumentParser()
 parser.add_argument("--gpu", action="store_true", help="Require GPU execution")
 parser.add_argument("--imports-only", action="store_true")
+parser.add_argument("--saved-model", type=Path, help="Optionally load your own existing CPA model")
+parser.add_argument("--adata", type=Path, help="Original TF activity H5AD for --saved-model")
 args = parser.parse_args()
+if bool(args.saved_model) != bool(args.adata):
+    parser.error("Use --saved-model and --adata together.")
 
 import cpa
 import h5py
@@ -21,15 +25,19 @@ import ray
 import scanpy
 import torch
 from anndata import AnnData
+from geomloss import SamplesLoss
+from sklearn.cross_decomposition import PLSRegression
 from cpa_runtime import (
     DisableValidationCallbacks, load_trusted_cpa, read_tf_activity,
 )
 
 for name in ["cpa-tools", "torch", "scvi-tools", "pytorch-lightning",
-             "torchmetrics", "numpy", "anndata", "matplotlib", "pyarrow"]:
+             "torchmetrics", "numpy", "anndata", "matplotlib", "pyarrow", "geomloss"]:
     print(name, metadata.version(name), flush=True)
 assert metadata.version("cpa-tools") == "0.8.8+blackwell.1"
 assert metadata.version("torch").split("+")[0] == "2.7.1"
+assert metadata.version("torch") == torch.__version__, "Torch metadata/runtime mismatch"
+assert metadata.version("geomloss") == "0.3.1"
 assert metadata.version("numpy") == "1.26.4"
 assert hasattr(pyarrow, "PyExtensionType")
 assert Path(matplotlib.get_data_path()).is_dir()
@@ -50,6 +58,24 @@ if args.gpu:
     (x @ x.T).square().mean().backward()
     torch.cuda.synchronize()
     print("GPU FORWARD/BACKWARD PASSED", flush=True)
+
+# Same Sinkhorn settings as the scLEMBAS/CPA comparison; no scLEMBAS imports.
+emd_rng = np.random.default_rng(888)
+features = emd_rng.normal(size=(24, 6)).astype("float32")
+targets = np.eye(3)[np.arange(24) % 3]
+pls_model = PLSRegression(n_components=2).fit(features, targets)
+loss_fn = SamplesLoss("sinkhorn", p=2, blur=0.05).to(device)
+for name, values in [("feature", features), ("PLS", pls_model.transform(features))]:
+    points = torch.tensor(values, device=device, requires_grad=True)
+    shifted = points.detach() + 0.3
+    identical = loss_fn(points, points)
+    separated = loss_fn(points, shifted)
+    assert torch.isfinite(identical) and torch.isfinite(separated)
+    assert abs(identical.item()) < 1e-5
+    assert separated.item() > 0
+    separated.backward()
+    assert points.grad is not None and torch.isfinite(points.grad).all()
+    print(f"EMD {name.upper()} FORWARD/BACKWARD PASSED ({device})", flush=True)
 
 rng = np.random.default_rng(888)
 adata = AnnData(rng.normal(size=(96, 12)).astype("float32"))
@@ -114,5 +140,15 @@ with tempfile.TemporaryDirectory(prefix="cpa-check-") as directory:
         assert torch.equal(value.cpu(), loaded.module.state_dict()[key].cpu()), key
     assert os.environ.get("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD") is None
     print("TRUSTED CHECKPOINT SAVE/LOAD PASSED", flush=True)
+
+if args.saved_model:
+    saved_adata = read_tf_activity(args.adata)
+    saved_model = load_trusted_cpa(str(args.saved_model), adata=saved_adata, use_gpu=args.gpu)
+    assert saved_model.is_trained_, "Checkpoint is not marked trained"
+    query = saved_adata[:min(32, saved_adata.n_obs)].copy()
+    saved_model.predict(query, batch_size=32, n_samples=1)
+    predicted = query.obsm["CPA_pred"]
+    assert predicted.shape == query.shape and np.isfinite(predicted).all()
+    print("EXISTING CPA MODEL LOAD/PREDICT PASSED:", args.saved_model, flush=True)
 
 print("ALL REQUESTED CHECKS PASSED", flush=True)

@@ -29,7 +29,7 @@ colorful==0.5.8
 comm==0.2.3
 contourpy==1.3.2
 coverage==7.16.2
-cpa-runtime-support @ file:///orcd/home/002/hmbaghda/Projects/scLEMBAS/env_setup/cpa_clean_setup/built-wheels/cpa_runtime_support-0.1.0-py3-none-any.whl#sha256=735e08660640116477db93892c67aecc00ca2060ea237df203c28604e280de1c
+cpa-runtime-support @ file:///orcd/home/002/hmbaghda/Projects/scLEMBAS/env_setup/cpa_clean_setup/built-wheels/cpa_runtime_support-0.1.0-py3-none-any.whl#sha256=c7fb35bcb8161e8077ed0dd545b544a006b311113c6bbebc27c67321ffb4586d
 cpa-tools @ file:///orcd/home/002/hmbaghda/Projects/scLEMBAS/env_setup/cpa_clean_setup/built-wheels/cpa_tools-0.8.8%2Bblackwell.1-py3-none-any.whl#sha256=3bfc77572410150bc8a5be52ebaaccf6f045eed59e1618a537009b100574a107
 cryptography==51.0.1
 cycler==0.12.1
@@ -53,6 +53,7 @@ fqdn==1.6.0
 frozenlist==1.8.0
 fsspec==2024.2.0
 gdown==5.2.0
+geomloss==0.3.1
 google-api-core==2.29.0
 google-auth==2.63.5
 googleapis-common-protos==1.73.0

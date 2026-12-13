@@ -3984,3 +3984,8 @@ yarl==1.25.1 \
 zipp==4.1.2 \
     --hash=sha256:b30cb6cd253122169c47de245ca24a86bac2a5d3802ba15bf7ba6414eb9e144d \
     --hash=sha256:cf474b90b07ea932637e17c6b9479de2b2882900b0d311bdaf4f5c000a15a97f
+
+# Added for the CPA/scLEMBAS EMD comparison; all existing pins unchanged.
+geomloss==0.3.1 \
+    --hash=sha256:3ecb9ed72a7122d1ff60f0975edd759d2d1ac1b2397eaea7af6c7523ee117d4b \
+    --hash=sha256:8d8bee2a57c9393642866c329e0dd069f6270b06a721683b0f164cadc4902505
