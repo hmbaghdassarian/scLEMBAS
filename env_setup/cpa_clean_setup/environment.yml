@@ -1,0 +1,11 @@
+name: cpa
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.10.16
+  - pip=25.0.1
+  - tk=8.6.13
+variables:
+  JAX_PLATFORMS: cpu
+  PYTHONNOUSERSITE: "1"
