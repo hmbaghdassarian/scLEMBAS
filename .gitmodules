@@ -1,0 +1,3 @@
+[submodule "env_setup/lembas_bulk_setup/LEMBAS_GPU"]
+	path = env_setup/lembas_bulk_setup/LEMBAS_GPU
+	url = https://github.com/AvlantNilssonLab/LEMBAS_GPU.git

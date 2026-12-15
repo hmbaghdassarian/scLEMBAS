@@ -1,0 +1,22 @@
+# Linux x86_64 environment with conda-forge's CUDA 12.9 PyTorch build.
+# Run on a GPU node with a compatible NVIDIA driver.
+name: LEMBAS
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.10
+  - pytorch=2.7.1=cuda129*
+  - cuda-version=12.9
+  # Match scLEMBAS's compatibility limits for decoupler 1.5.0.
+  - numpy<2.0
+  - scipy<1.13
+  - numba<0.59
+  - scanpy
+  - pip
+  - omnipath
+  - kneed
+  - leidenalg
+  - plotnine
+  - pip:
+      - decoupler==1.5.0
