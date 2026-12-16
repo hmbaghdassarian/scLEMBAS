@@ -300,5 +300,4 @@ for fold in range(n_folds):
     print('Bulk LEMBAS training: fold {} of {}'.format(fold, n_folds))
     train_lembas_bulk(fold = fold)
 
-    break
 
