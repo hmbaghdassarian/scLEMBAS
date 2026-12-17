@@ -358,6 +358,14 @@ def pb_y_pred(fold, author, baseline_type: Literal['RF', 'linear', 'linearCT', '
     if baseline_type != 'linearCT':
         assert assert_rows_equal_within_type2(y_pred_baseline_condition, atol = 1e-5, rtol = 1e-8), 'Condition baselines should be the same across perturbations'
     
+    test_perts = list(dict.fromkeys(cond.split("^")[1] for cond in split["test_conds"]))
+    if baseline_type != 'linearCT':
+        assert sorted(y_pred_baseline_pert.index) == sorted(test_perts), 'Test perts must match'
+        y_pred_baseline_pert = y_pred_baseline_pert.loc[test_perts, :]
+    
+    assert sorted(set(y_pred_baseline_condition.index)) == sorted(split['test_conds']), 'Test conditions must match'
+    y_pred_baseline_condition = y_pred_baseline_condition.loc[split['test_conds'], :]
+    
     return y_pred_baseline_pert, y_pred_baseline_condition
 
 def load_test_tfadata(fold, author, merged_adatas, tf_adata):
