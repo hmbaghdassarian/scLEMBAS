@@ -27,6 +27,7 @@ from scLEMBAS import io
 from scLEMBAS import preprocess as pp 
 from scLEMBAS.model.train import TrainSC
 from scLEMBAS.model.scl import SignalingModel
+from scLEMBAS.metrics import distances
 
 data_path = '/home/hmbaghda/orcd/pool/scLEMBAS/analysis'
 author = 'McCauley'
@@ -549,5 +550,8 @@ def adata_dimviz(
     viz_df = viz_df.sample(frac=1, random_state = seed).reset_index(drop=True)
     
     return viz_df
+
+
+
 
 

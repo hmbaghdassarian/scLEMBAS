@@ -43,26 +43,29 @@ def psuedobulk_adata(adata, groupby_col, embedding_model = None):
 
     return y
 
-def get_rmse(tf_adata_actual, 
-             tf_adata_predicted, groupby_col, 
-             error_type: Literal['per_sample', 'per_feature'] = 'per_sample', 
-             embedding_model = None 
+def get_rmse(tf_adata_actual,
+             tf_adata_predicted, groupby_col,
+             error_type: Literal['per_sample', 'per_feature'] = 'per_sample',
+             embedding_model = None,
+             return_mean: bool = True
             ):
     """
     RMSE as calculated per psuedobulked `groupby_col` label, with the mean across labels ('per_sample') or features ('per_feature') returned.
-    
+    If return_mean is False, return a Series indexed by the labels or features.
+
     If embedding model is not None, must have a callable `.transform` method that will be used to calculate the metrics
-    in embedding space rather than full feature space. 
-    
-    
+    in embedding space rather than full feature space.
     """
     y_pred = psuedobulk_adata(adata = tf_adata_predicted, groupby_col = groupby_col, embedding_model = embedding_model)
     y_actual = psuedobulk_adata(adata = tf_adata_actual, groupby_col = groupby_col, embedding_model = embedding_model)
     y_actual = y_actual.loc[y_pred.index, :] # filter for conditions present in predicted
 
-    if error_type == 'per_sample': # sklearn aveages across features by default
+    if error_type == 'per_sample': # sklearn averages across features by default
         y_actual = y_actual.T
         y_pred = y_pred.T
+    if not return_mean:
+        loss = root_mean_squared_error(y_actual, y_pred, multioutput = 'raw_values')
+        return pd.Series(loss, index = y_pred.columns)
     return root_mean_squared_error(y_actual, y_pred, multioutput = 'uniform_average')
 
 
@@ -93,19 +96,20 @@ def get_pearson(tf_adata_actual,
     ])
     return np.mean(r)
 
-def get_pearson_delta(tf_adata_actual, 
-                      tf_adata_predicted, 
-                      groupby_col: str, 
+
+def get_pearson_delta(tf_adata_actual,
+                      tf_adata_predicted,
+                      groupby_col: str,
                       groupby_type: Literal['perturbation', 'condition'],
-                      ctrl_pert: str, 
-                     error_type: Literal['per_sample', 'per_feature'] = 'per_sample',
-                      embedding_model = None
+                      ctrl_pert: str,
+                      error_type: Literal['per_sample', 'per_feature'] = 'per_sample',
+                      embedding_model = None,
+                      return_mean: bool = True
                      ):
     """
     Pearson delta as calculated per psuedobulked `groupby_col` label.
 
     As described in [Ahlmann-Eltze et al](https://doi.org/10.1038/s41592-025-02772-6).
-
 
     Parameters
     ----------
@@ -117,18 +121,20 @@ def get_pearson_delta(tf_adata_actual,
         `adata.obs` column to psuedo-bulk by
     groupby_type : Literal['perturbation', 'condition']
         whether `groupby_col` represents the perturbation or condition (of the format `<categorical_covariate^perturbation>`)
-        effects the control vector in the delta term
-    ctrl_pert : 
+        determines the control vector in the delta term
+    ctrl_pert : str
         label of the control perturbation
     error_type : Literal['per_sample', 'per_feature'], optional
         whether to calculate the mean across samples or features, by default 'per_sample'
     embedding_model : None
         must have a callable `.transform` method. If not None, will transform features prior to calculating metric.
+    return_mean : bool, optional
+        return the mean when True or a Series indexed by the labels or features when False, by default True
 
     Returns
     -------
-    r : float
-        mean Pearson correlation across psuedobulked `groupby_col` labels
+    r : float or pd.Series
+        mean Pearson correlation or individual correlations when return_mean is False
     """
 
     y_pred = psuedobulk_adata(adata = tf_adata_predicted, groupby_col = groupby_col, embedding_model = embedding_model)
@@ -140,14 +146,14 @@ def get_pearson_delta(tf_adata_actual,
     elif groupby_type == 'condition':
         assert ctrl_pert not in [cond.split('^')[1] for cond in y_pred.index], 'PearsonDelta needs a control reference'
         y_control = y_actual.loc[[cond for cond in y_actual.index if cond.endswith('^{}'.format(ctrl_pert))], :]
-        y_control.index = [cond.split('^')[0] for cond in y_control.index] 
-        y_control = y_control.loc[[cond.split('^')[0] for cond in y_pred.index] , :]
+        y_control.index = [cond.split('^')[0] for cond in y_control.index]
+        y_control = y_control.loc[[cond.split('^')[0] for cond in y_pred.index], :]
 
     y_actual = y_actual.loc[y_pred.index, :] # filter for conditions present in predicted
 
     actual_delta = np.subtract(y_actual.values, y_control.values)
     pred_delta = np.subtract(y_pred.values, y_control.values)
-    
+
     if error_type == 'per_feature':
         actual_delta = actual_delta.T
         pred_delta = pred_delta.T
@@ -156,7 +162,10 @@ def get_pearson_delta(tf_adata_actual,
         stats.pearsonr(a, b)[0]
         for a, b in zip(actual_delta, pred_delta)
     ])
-    
+
+    if not return_mean:
+        index = y_pred.columns if error_type == 'per_feature' else y_pred.index
+        return pd.Series(r, index = index)
     return np.mean(r)
 
 
