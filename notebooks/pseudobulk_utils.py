@@ -103,7 +103,7 @@ def perturbation_reference_pool(tf_adata_train, test_conds, cat_col, pert_contro
 
 
 def get_actual_profiles(tf_adata, split, author, grouping, cat_col, pert_col, ctrl_pert,
-                        pert_control_grouping = 'all train'):
+                        pert_control_grouping = 'all train', condition_delta_reference = 'matched_control'):
     """Pseudobulk the held-out targets and the aligned observed delta references."""
     group_col = get_group_col(grouping, cat_col, pert_col)
     test = get_test_adata(tf_adata, split, grouping, pert_col, ctrl_pert)
@@ -123,10 +123,16 @@ def get_actual_profiles(tf_adata, split, author, grouping, cat_col, pert_col, ct
         if grouping == 'cell_type':
             source_groups = y_actual.index
             source = pool.to_df().astype(float).groupby(pool.obs[cat_col], observed = True).mean()
-        else:
+        elif condition_delta_reference == 'pooled_control':
+            source_groups = [ctrl_pert] * len(y_actual)
+            source = pool.to_df().astype(float).mean().to_frame().T
+            source.index = [ctrl_pert]
+        elif condition_delta_reference == 'matched_control':
             source_groups = ['{}^{}'.format(group.split('^', 1)[0], ctrl_pert)
                              for group in y_actual.index]
-            source = distances.psuedobulk_adata(pool, 'condition').astype(float)
+            source = pool.to_df().astype(float).groupby(pool.obs['condition'], observed = True).mean()
+        else:
+            raise ValueError('Incorrect condition delta reference specified')
 
     missing = set(source_groups) - set(source.index)
     if missing:
@@ -135,8 +141,8 @@ def get_actual_profiles(tf_adata, split, author, grouping, cat_col, pert_col, ct
 
 
 def get_de_path(data_path, author, contrast, pert_control_grouping = 'all train'):
-    if contrast == 'cell_type_vs_rest':
-        filename = '{}_actual_de_test_groups_cell_type_vs_rest.csv'.format(author)
+    if contrast in ['cell_type_vs_rest', 'within_cell_type_vs_rest_all', 'cell_type_within_perturbation']:
+        filename = '{}_actual_de_test_groups_{}.csv'.format(author, contrast)
     else:
         if contrast not in ['vs_control', 'vs_rest']:
             raise ValueError('Incorrect DE contrast specified')
@@ -147,7 +153,7 @@ def get_de_path(data_path, author, contrast, pert_control_grouping = 'all train'
 
 
 def get_fold_de(tf_adata, split, fold, author, cat_col, pert_col, ctrl_pert, alpha, rank_by,
-                pert_control_grouping = 'all train'):
+                pert_control_grouping = 'all train', de_contrasts = None):
     """Quantify DE for the three comparisons using observed TF activity."""
     obs = tf_adata.obs
     train = tf_adata[split['train_barcodes'], :]
@@ -166,8 +172,17 @@ def get_fold_de(tf_adata, split, fold, author, cat_col, pert_col, ctrl_pert, alp
                 observed = observed.toarray()
 
             if grouping == 'cell_type':
-                reference_mask = train_treated & train.obs[cat_col].ne(group)
-                references = [('cell_type_vs_rest', 'other treated cell types', train, reference_mask)]
+                contrast = 'cell_type_vs_rest' if de_contrasts is None else de_contrasts[grouping]
+                if contrast == 'within_cell_type_vs_rest_all':
+                    target_perts = test.obs.loc[test.obs[cat_col].eq(group), pert_col].unique()
+                    reference_mask = obs[cat_col].eq(group) & ~obs[pert_col].isin(target_perts)
+                    references = [(contrast, '{}^remaining conditions including {}'.format(group, ctrl_pert),
+                                   tf_adata, reference_mask)]
+                elif contrast == 'cell_type_vs_rest':
+                    reference_mask = train_treated & train.obs[cat_col].ne(group)
+                    references = [(contrast, 'other treated cell types', train, reference_mask)]
+                else:
+                    raise ValueError('Incorrect cell-type DE contrast specified')
             elif grouping == 'perturbation':
                 source_arm = 'STIM' if author == 'Kang' and group == ctrl_pert else ctrl_pert
                 references = [('vs_control', source_arm, pooled_source,
@@ -182,6 +197,16 @@ def get_fold_de(tf_adata, split, fold, author, cat_col, pert_col, ctrl_pert, alp
                 if author == 'McCauley':
                     references.append(('vs_rest', '{}^other perturbations'.format(context), tf_adata,
                                        treated & obs[cat_col].eq(context) & obs[pert_col].ne(perturbation)))
+                if de_contrasts is not None:
+                    contrast = de_contrasts[grouping]
+                    if contrast == 'cell_type_within_perturbation':
+                        reference_mask = (train_treated & train.obs[pert_col].eq(perturbation) &
+                                          train.obs[cat_col].ne(context))
+                        references = [(contrast, 'other cell types^{}'.format(perturbation), train, reference_mask)]
+                    elif contrast in ['vs_control', 'vs_rest']:
+                        references = [reference for reference in references if reference[0] == contrast]
+                    else:
+                        raise ValueError('Incorrect condition DE contrast specified')
 
             for contrast, reference_group, pool, reference_mask in references:
                 if not reference_mask.any():
@@ -205,7 +230,8 @@ def get_fold_de(tf_adata, split, fold, author, cat_col, pert_col, ctrl_pert, alp
 
 
 def load_de_features(data_path, author, feature_names, de_contrast, pert_control_grouping,
-                     alpha, rank_by, effect_size, frac_de, effect_direction, min_features):
+                     alpha, rank_by, effect_size, frac_de, effect_direction, min_features,
+                     de_contrasts = None, groupings_to_load = None):
     """Align full-feature weights and filter features separately for each test group."""
     if not 0 < frac_de <= 1 or rank_by not in ['effect_size', 'fdr', 'significance']:
         raise ValueError('Incorrect DE rank or fraction specified')
@@ -214,11 +240,18 @@ def load_de_features(data_path, author, feature_names, de_contrast, pert_control
 
     feature_names = pd.Index(feature_names)
     feature_weights, de_masks = {}, {}
-    for contrast in [de_contrast, 'cell_type_vs_rest']:
+    if de_contrasts is None:
+        de_contrasts = {'perturbation': de_contrast, 'cell_type': 'cell_type_vs_rest', 'condition': de_contrast}
+    requested_groups = groupings if groupings_to_load is None else groupings_to_load
+    for contrast in dict.fromkeys(de_contrasts[grouping] for grouping in requested_groups):
         path = get_de_path(data_path, author, contrast, pert_control_grouping)
         table = pd.read_csv(path, dtype = {'group': str, 'features': str})
         if 'weight' not in table or not table.de_contrast.eq(contrast).all():
             raise ValueError('Rerun the DE notebook for {}'.format(path))
+        selected_groups = [grouping for grouping in requested_groups if de_contrasts[grouping] == contrast]
+        table = table.loc[table['groupby'].isin(selected_groups)]
+        if not set(selected_groups).issubset(set(table['groupby'])):
+            raise ValueError('Missing requested DE groupings in {}'.format(path))
         for key, de in table.groupby(['fold', 'groupby', 'group'], sort = False):
             assert de.features.is_unique and set(de.features) == set(feature_names), (
                 'Mismatched features for {}'.format(key))
@@ -241,14 +274,16 @@ def load_de_features(data_path, author, feature_names, de_contrast, pert_control
 
 
 def get_loss_scores(fold, grouping, y_actual, y_pred, y_reference, de_features, de_contrast,
-                    baseline = 'actual'):
+                    baseline = 'actual', de_contrasts = None, delta_reference = None):
     """Score aligned pseudobulks and retain undefined metrics as NaN."""
     y_pred = y_pred.loc[:, y_actual.columns].reindex(y_actual.index)
     if y_actual.empty:
         return pd.DataFrame(columns = ['fold', 'groupby', 'group', 'loss_type', 'loss',
-                                       'de_contrast', 'model_type', 'space', 'remove_type'])
+                                       'de_contrast', 'delta_reference', 'model_type', 'space', 'remove_type'])
     y_reference = y_reference.loc[y_actual.index, y_actual.columns]
-    if baseline == 'NoPerturb':
+    if delta_reference is None:
+        delta_reference = 'perturbation_control' if grouping == 'perturbation' else 'matched_control'
+    if baseline == 'NoPerturb' and delta_reference == 'matched_control':
         available = y_pred.notna().all(axis = 1) & y_reference.notna().all(axis = 1)
         np.testing.assert_allclose(y_pred.loc[available], y_reference.loc[available],
                                    rtol = 1e-12, atol = 1e-12)
@@ -262,12 +297,19 @@ def get_loss_scores(fold, grouping, y_actual, y_pred, y_reference, de_features, 
     actual_delta = y_actual - y_reference
     pred_delta = y_pred - y_reference
     weights_by_group, masks_by_group = de_features
-    contrast = 'cell_type_vs_rest' if grouping == 'cell_type' else de_contrast
+    if de_contrasts is None:
+        contrast = 'cell_type_vs_rest' if grouping == 'cell_type' else de_contrast
+    else:
+        contrast = de_contrasts[grouping]
     scores = pd.DataFrame(index = y_actual.index)
     contrasts = {}
     if grouping == 'perturbation':
         scores['RMSE'] = distances.get_rmse(y_actual, y_pred, return_mean = False)
-        scores['PearsonDelta'] = distances.get_pearson_delta(actual_delta, pred_delta, return_mean = False)
+        scores['PearsonDelta'] = np.nan
+        finite = np.isfinite(actual_delta).all(axis = 1) & np.isfinite(pred_delta).all(axis = 1)
+        if finite.any():
+            scores.loc[finite, 'PearsonDelta'] = distances.get_pearson_delta(
+                actual_delta.loc[finite], pred_delta.loc[finite], return_mean = False)
 
     for error_metric, delta_metric, lookup, use_r2 in [
         ('WMSE', 'WR2Delta', weights_by_group, True),
@@ -297,6 +339,7 @@ def get_loss_scores(fold, grouping, y_actual, y_pred, y_reference, de_features, 
     losses = scores.rename_axis('group').reset_index().melt(id_vars = 'group', var_name = 'metric',
                                                            value_name = 'loss')
     losses['de_contrast'] = losses.metric.map(contrasts)
+    losses['delta_reference'] = np.where(losses.metric.str.contains('Delta'), delta_reference, 'none')
     losses['loss_type'] = losses.metric + '_' + grouping
     return losses.drop(columns = 'metric').assign(
         fold = fold, groupby = grouping, model_type = baseline_model_type(baseline),
@@ -305,6 +348,8 @@ def get_loss_scores(fold, grouping, y_actual, y_pred, y_reference, de_features, 
 
 def get_fold_means(loss_groups):
     keys = ['loss_type', 'remove_type', 'fold', 'model_type', 'space', 'groupby', 'de_contrast']
+    if 'delta_reference' in loss_groups:
+        keys.append('delta_reference')
     return loss_groups.groupby(keys, sort = False, dropna = False, as_index = False)['loss'].mean()
 
 
