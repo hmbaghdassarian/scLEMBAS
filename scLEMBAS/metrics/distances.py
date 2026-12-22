@@ -8,7 +8,6 @@ import numpy as np
 import anndata
 
 import sklearn
-from sklearn.metrics import root_mean_squared_error
 from scipy import stats
 
 from .. import utilities as utils
@@ -228,147 +227,69 @@ def get_profile_correlation(y_actual, y_predicted, feature_weights = None,
     return _summarize_profiles(scores, index, weights, error_type, return_mean)
 
 
-def get_rmse(tf_adata_actual,
-             tf_adata_predicted, groupby_col,
+def get_rmse(y_actual, y_predicted, feature_weights = None,
              error_type: Literal['per_sample', 'per_feature'] = 'per_sample',
-             embedding_model = None,
-             return_mean: bool = True,
-             feature_weights = None
-            ):
-    """Calculate RMSE after pseudobulking observed and predicted AnnData.
+             embedding_model = None, return_mean: bool = True):
+    """Calculate root mean squared error on corresponding feature profiles.
 
     Parameters
     ----------
-    tf_adata_actual, tf_adata_predicted : anndata.AnnData
-        Observed and predicted values in `.X`.
-    groupby_col : str
-        Column in `.obs` used to form pseudobulk profiles.
-    error_type : {'per_sample', 'per_feature'}, optional
-        Calculate one RMSE per pseudobulk group or per feature.
-    embedding_model : object, optional
-        Projection for unweighted pseudobulk profiles.
-    return_mean : bool, optional
-        Return the mean or an indexed Series of individual RMSE values.
+    y_actual, y_predicted : array_like or pandas.DataFrame
+        Observed and predicted profiles with samples in rows and features in columns.
     feature_weights : array_like, pandas.Series or pandas.DataFrame, optional
-        Shared or group-specific weights as in `get_MSE`. Take the root of
-        each weighted MSE before averaging RMSE values.
+        Nonnegative feature weights, shared or sample-specific as in `get_MSE`.
+    error_type : {'per_sample', 'per_feature'}, optional
+        Axis on which to report individual scores.
+    embedding_model : object, optional
+        Projection for unweighted profiles.
+    return_mean : bool, optional
+        Average individual RMSE values or return the indexed scores.
     """
-    _check_feature_weights(feature_weights, embedding_model)
-    y_pred = psuedobulk_adata(adata = tf_adata_predicted, groupby_col = groupby_col, embedding_model = embedding_model)
-    y_actual = psuedobulk_adata(adata = tf_adata_actual, groupby_col = groupby_col, embedding_model = embedding_model)
-    y_actual = y_actual.loc[y_pred.index, y_pred.columns] # filter for conditions present in predicted
-
-    if feature_weights is not None:
-        actual, predicted, weights, index = _prepare_profiles(
-            y_actual, y_pred, feature_weights, None, error_type)
-        rmse = np.sqrt(_weighted_mean((actual - predicted) ** 2, weights))
-        return _summarize_profiles(rmse, index, weights, error_type, return_mean)
-
-    if error_type == 'per_sample': # sklearn averages across features by default
-        y_actual = y_actual.T
-        y_pred = y_pred.T
-    if not return_mean:
-        loss = root_mean_squared_error(y_actual, y_pred, multioutput = 'raw_values')
-        return pd.Series(loss, index = y_pred.columns)
-    return root_mean_squared_error(y_actual, y_pred, multioutput = 'uniform_average')
+    actual, predicted, weights, index = _prepare_profiles(
+        y_actual, y_predicted, feature_weights, embedding_model, error_type)
+    rmse = np.sqrt(_weighted_mean((actual - predicted) ** 2, weights))
+    return _summarize_profiles(rmse, index, weights, error_type, return_mean)
 
 
-def get_pearson(tf_adata_actual,
-                tf_adata_predicted,
-                groupby_col,
+def get_pearson(y_actual, y_predicted, feature_weights = None,
                 error_type: Literal['per_sample', 'per_feature'] = 'per_sample',
-                embedding_model = None,
-                return_mean: bool = True,
-                feature_weights = None,
-                return_r2: bool = False
-               ):
-    """Calculate Pearson correlation or R² on pseudobulk profiles.
+                embedding_model = None, return_mean: bool = True):
+    """Calculate Pearson correlation on corresponding feature profiles.
 
-    Parameters
-    ----------
-    tf_adata_actual, tf_adata_predicted : anndata.AnnData
-        Observed and predicted data.
-    groupby_col : str
-        Column in `.obs` used to pseudobulk cells.
-    error_type : {'per_sample', 'per_feature'}, optional
-        Score across features for each group or across groups for each feature.
-    embedding_model : object, optional
-        Projection for unweighted pseudobulk profiles.
-    return_mean : bool, optional
-        Return the mean or an indexed Series of individual scores.
-    feature_weights : array_like, pandas.Series or pandas.DataFrame, optional
-        Shared or group-specific feature weights, as in `get_MSE`.
-    return_r2 : bool, optional
-        Calculate the coefficient of determination in place of Pearson correlation.
+    Parameters are as in `get_profile_correlation`. A shared or sample-specific
+    zero weight excludes a feature. A constant profile has undefined correlation.
     """
-    _check_feature_weights(feature_weights, embedding_model)
-    y_pred = psuedobulk_adata(adata = tf_adata_predicted, groupby_col = groupby_col, embedding_model = embedding_model)
-    y_actual = psuedobulk_adata(adata = tf_adata_actual, groupby_col = groupby_col, embedding_model = embedding_model)
-    y_actual = y_actual.loc[y_pred.index, y_pred.columns] # filter for conditions present in predicted
-
-    return get_profile_correlation(y_actual, y_pred, feature_weights = feature_weights,
-                                   error_type = error_type, return_mean = return_mean, return_r2 = return_r2)
+    return get_profile_correlation(
+        y_actual, y_predicted, feature_weights = feature_weights,
+        error_type = error_type, embedding_model = embedding_model, return_mean = return_mean)
 
 
-def get_pearson_delta(tf_adata_actual,
-                      tf_adata_predicted,
-                      groupby_col: str,
-                      groupby_type: Literal['perturbation', 'condition'],
-                      ctrl_pert: str,
+def get_pearson_delta(y_actual_delta, y_predicted_delta, feature_weights = None,
                       error_type: Literal['per_sample', 'per_feature'] = 'per_sample',
-                      embedding_model = None,
-                      return_mean: bool = True,
-                      feature_weights = None,
-                      return_r2: bool = False
-                     ):
-    """Calculate Pearson delta or delta R² on control-referenced pseudobulks.
+                      embedding_model = None, return_mean: bool = True,
+                      return_r2: bool = False):
+    """Score observed and predicted changes in feature activity.
 
     Parameters
     ----------
-    tf_adata_actual, tf_adata_predicted : anndata.AnnData
-        Observed cells including the untreated reference, and predicted cells.
-    groupby_col : str
-        Column in `.obs` used to pseudobulk cells.
-    groupby_type : {'perturbation', 'condition'}
-        Use a pooled control for perturbations or match the context for
-        condition labels of the form `context^perturbation`.
-    ctrl_pert : str
-        Label of the untreated perturbation.
-    error_type : {'per_sample', 'per_feature'}, optional
-        Score across features for each group or across groups for each feature.
-    embedding_model : object, optional
-        Projection for unweighted pseudobulk profiles.
-    return_mean : bool, optional
-        Return the mean or an indexed Series of individual scores.
+    y_actual_delta, y_predicted_delta : array_like or pandas.DataFrame
+        Profiles with the same observed reference subtracted from each member
+        of the pair before calling this function.
     feature_weights : array_like, pandas.Series or pandas.DataFrame, optional
-        Shared or group-specific feature weights, as in `get_MSE`.
+        Shared or sample-specific feature weights, as in `get_MSE`.
+    error_type : {'per_sample', 'per_feature'}, optional
+        Axis on which to report individual scores.
+    embedding_model : object, optional
+        Projection for unweighted delta profiles.
+    return_mean : bool, optional
+        Average individual scores or return the indexed scores.
     return_r2 : bool, optional
-        Calculate R² on the delta profiles, including weighted delta R² when
-        weights are provided. The default is Pearson delta.
+        Return the coefficient of determination on the changes.
     """
-    _check_feature_weights(feature_weights, embedding_model)
-    y_pred = psuedobulk_adata(adata = tf_adata_predicted, groupby_col = groupby_col, embedding_model = embedding_model)
-    y_actual = psuedobulk_adata(adata = tf_adata_actual, groupby_col = groupby_col, embedding_model = embedding_model)
-
-    if groupby_type == 'perturbation':
-        assert ctrl_pert not in y_pred.index, 'PearsonDelta needs a control reference'
-        y_control = y_actual.loc[ctrl_pert, y_pred.columns]
-    elif groupby_type == 'condition':
-        test_categories = [cond.split('^')[0] for cond in y_pred.index]
-        assert ctrl_pert not in [cond.split('^')[1] for cond in y_pred.index], 'PearsonDelta needs a control reference'
-        y_control = y_actual.loc[['{}^{}'.format(cat, ctrl_pert) for cat in test_categories], y_pred.columns]
-    else:
-        raise ValueError("groupby_type must be 'perturbation' or 'condition'.")
-
-    y_actual = y_actual.loc[y_pred.index, y_pred.columns] # filter for conditions present in predicted
-    control = y_control.to_numpy()
-    actual_delta = pd.DataFrame(np.subtract(y_actual.to_numpy(), control),
-                                index = y_actual.index, columns = y_actual.columns)
-    pred_delta = pd.DataFrame(np.subtract(y_pred.to_numpy(), control),
-                              index = y_pred.index, columns = y_pred.columns)
-
-    return get_profile_correlation(actual_delta, pred_delta, feature_weights = feature_weights,
-                                   error_type = error_type, return_mean = return_mean, return_r2 = return_r2)
+    return get_profile_correlation(
+        y_actual_delta, y_predicted_delta, feature_weights = feature_weights,
+        error_type = error_type, embedding_model = embedding_model, return_mean = return_mean,
+        return_r2 = return_r2)
 
 
 def get_EMD_loss(tf_adata_actual, tf_adata_predicted, 

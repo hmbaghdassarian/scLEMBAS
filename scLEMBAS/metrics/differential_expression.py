@@ -34,10 +34,12 @@ def cd_effect(array_comp, array_ctrl):
 
 
 def get_de(array_comp, array_ctrl, feature_names, alpha, rank_by):
-    """DE of array_comp vs array_ctrl. 
-    Filter for MWU FDR <= alpha. 
-    Order by effect size (cliff's delta) or FDR signifiance.
-    Cliff's delta sign is positive for those features higher in array_comp, and negative for those higher in array_ctrl.
+    """Test differential activity between two groups for each feature.
+
+    Return all features with Benjamini–Hochberg adjusted Mann–Whitney U
+    p-values, a significance indicator at `alpha`, and signed Cliff's delta.
+    Positive effects indicate higher values in `array_comp`. Rank by absolute
+    effect size or by adjusted p-value.
     """
     pvals = scipy.stats.mannwhitneyu(array_comp, array_ctrl, alternative = 'two-sided', axis = 0).pvalue
     fdr = multipletests(pvals, method="fdr_bh")[1]
@@ -51,7 +53,7 @@ def get_de(array_comp, array_ctrl, feature_names, alpha, rank_by):
     de_df.loc[(de_df.MWU_fdr <= alpha), 'significant'] = True
         
     
-    if rank_by == 'significance':
+    if rank_by in ['significance', 'fdr']:
         de_df = de_df.sort_values(by = 'MWU_fdr', ascending = True).reset_index(drop = True)
     elif rank_by == 'effect_size':
         de_df = de_df.sort_values(by="cliffs_delta", key=lambda x: x.abs(), ascending = False).reset_index(drop = True)
