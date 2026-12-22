@@ -60,6 +60,47 @@ def get_de(array_comp, array_ctrl, feature_names, alpha, rank_by):
         
     return de_df
 
+
+def get_weighting(test_statistic):
+    """Compute normalized feature weights for one comparison.
+
+    Implements steps (ii)–(v) in Section 3.3.3 of Mejia et al.
+    (https://arxiv.org/abs/2506.22641).
+
+    Parameters
+    ----------
+    test_statistic : array_like, shape (n_features,)
+        Signed statistics, such as t-statistics or Cliff's delta values,
+        for all features in one comparison. 
+
+    Returns
+    -------
+    weights : numpy.ndarray, shape (n_features,)
+        Nonnegative weights in the same order as `test_statistic`.
+        The weights sum to 1.
+
+    Notes
+    -----
+    Absolute values are min–max scaled, squared, and normalized.
+    Equal absolute values produce uniform weights.
+    """
+    test_statistics = np.asarray(test_statistic, dtype=float)
+    if (
+        test_statistics.ndim != 1
+        or test_statistics.size == 0
+        or not np.isfinite(test_statistics).all()
+    ):
+        raise ValueError("test_statistic must be a nonempty, finite 1D array.")
+
+    magnitudes = np.abs(test_statistics)
+    span = magnitudes.max() - magnitudes.min()
+    if span == 0:
+        return np.full(test_statistics.size, 1.0 / test_statistics.size)
+
+    scaled = (magnitudes - magnitudes.min()) / span
+    weights = scaled**2
+    return weights / weights.sum()
+
 def _split_de(de_df):
     de_df = de_df[de_df.significant].copy()
     de_df_pos = de_df[de_df.cliffs_delta > 0]
