@@ -37,7 +37,7 @@ def comparison_baselines(author, grouping):
         'cell_type': ['ContextMean', 'NoPerturb'],
         'condition': ['MLP', 'PerturbMean'],
     }[grouping]
-    if grouping == 'condition' and author == 'McCauley':
+    if grouping == 'condition' and author in ['McCauley', 'Kang']:
         baselines.append('ConditionLinear')
     return baselines
 
@@ -72,25 +72,28 @@ def get_group_col(grouping, cat_col, pert_col):
     return {'perturbation': pert_col, 'cell_type': cat_col, 'condition': 'condition'}[grouping]
 
 
-def get_group_mask(obs, grouping, pert_col, ctrl_pert):
-    """The perturbation comparison includes both Kang directions."""
-    if grouping == 'perturbation':
+def get_group_mask(obs, grouping, pert_col, ctrl_pert, condition_include_control = False):
+    """Optionally retain CTRL targets for the bidirectional condition comparison."""
+    if grouping == 'perturbation' or (grouping == 'condition' and condition_include_control):
         return pd.Series(True, index = obs.index)
     return obs[pert_col].ne(ctrl_pert)
 
 
-def get_test_adata(tf_adata, split, grouping, pert_col, ctrl_pert):
+def get_test_adata(tf_adata, split, grouping, pert_col, ctrl_pert, condition_include_control = False):
     tf_adata_test = tf_adata[split['test_barcodes'], :]
-    return tf_adata_test[get_group_mask(tf_adata_test.obs, grouping, pert_col, ctrl_pert), :]
+    return tf_adata_test[get_group_mask(tf_adata_test.obs, grouping, pert_col, ctrl_pert,
+                                      condition_include_control), :]
 
 
-def get_saved_predictions(tf_adata_merged, split, grouping, pert_col, ctrl_pert):
+def get_saved_predictions(tf_adata_merged, split, grouping, pert_col, ctrl_pert,
+                          condition_include_control = False):
     pred_mask = tf_adata_merged.obs['batch'].eq('predicted')
     pred_mask &= tf_adata_merged.obs['condition'].isin(split['test_conds'])
     predictions = tf_adata_merged[pred_mask, :]
     assert set(predictions.obs['condition']) == set(split['test_conds']), (
         'Saved predictions must match the test conditions')
-    return predictions[get_group_mask(predictions.obs, grouping, pert_col, ctrl_pert), :]
+    return predictions[get_group_mask(predictions.obs, grouping, pert_col, ctrl_pert,
+                                     condition_include_control), :]
 
 
 def perturbation_reference_pool(tf_adata_train, test_conds, cat_col, pert_control_grouping):
@@ -103,10 +106,11 @@ def perturbation_reference_pool(tf_adata_train, test_conds, cat_col, pert_contro
 
 
 def get_actual_profiles(tf_adata, split, author, grouping, cat_col, pert_col, ctrl_pert,
-                        pert_control_grouping = 'all train', condition_delta_reference = 'matched_control'):
+                        pert_control_grouping = 'all train', condition_delta_reference = 'matched_control',
+                        condition_include_control = False):
     """Pseudobulk the held-out targets and the aligned observed delta references."""
     group_col = get_group_col(grouping, cat_col, pert_col)
-    test = get_test_adata(tf_adata, split, grouping, pert_col, ctrl_pert)
+    test = get_test_adata(tf_adata, split, grouping, pert_col, ctrl_pert, condition_include_control)
     y_actual = distances.psuedobulk_adata(test, group_col).astype(float)
     train = tf_adata[split['train_barcodes'], :]
 
@@ -127,10 +131,21 @@ def get_actual_profiles(tf_adata, split, author, grouping, cat_col, pert_col, ct
             source_groups = [ctrl_pert] * len(y_actual)
             source = pool.to_df().astype(float).mean().to_frame().T
             source.index = [ctrl_pert]
+        elif condition_delta_reference == 'pooled_source':
+            # Kang CTRL targets are referenced to training STIM; STIM targets to CTRL.
+            source_groups = ['STIM' if author == 'Kang' and group.split('^', 1)[1] == ctrl_pert
+                             else ctrl_pert for group in y_actual.index]
+            source_pool = train[train.obs[pert_col].isin(source_groups), :]
+            source = source_pool.to_df().astype(float).groupby(source_pool.obs[pert_col], observed = True).mean()
         elif condition_delta_reference == 'matched_control':
             source_groups = ['{}^{}'.format(group.split('^', 1)[0], ctrl_pert)
                              for group in y_actual.index]
             source = pool.to_df().astype(float).groupby(pool.obs['condition'], observed = True).mean()
+        elif condition_delta_reference == 'matched_source':
+            source_groups = ['{}^{}'.format(group.split('^', 1)[0],
+                             'STIM' if author == 'Kang' and group.split('^', 1)[1] == ctrl_pert else ctrl_pert)
+                             for group in y_actual.index]
+            source = train.to_df().astype(float).groupby(train.obs['condition'], observed = True).mean()
         else:
             raise ValueError('Incorrect condition delta reference specified')
 
@@ -153,7 +168,7 @@ def get_de_path(data_path, author, contrast, pert_control_grouping = 'all train'
 
 
 def get_fold_de(tf_adata, split, fold, author, cat_col, pert_col, ctrl_pert, alpha, rank_by,
-                pert_control_grouping = 'all train', de_contrasts = None):
+                pert_control_grouping = 'all train', de_contrasts = None, condition_include_control = False):
     """Quantify DE for the three comparisons using observed TF activity."""
     obs = tf_adata.obs
     train = tf_adata[split['train_barcodes'], :]
@@ -165,7 +180,7 @@ def get_fold_de(tf_adata, split, fold, author, cat_col, pert_col, ctrl_pert, alp
 
     for grouping in groupings:
         group_col = get_group_col(grouping, cat_col, pert_col)
-        test = get_test_adata(tf_adata, split, grouping, pert_col, ctrl_pert)
+        test = get_test_adata(tf_adata, split, grouping, pert_col, ctrl_pert, condition_include_control)
         for group in test.obs[group_col].unique():
             observed = test[test.obs[group_col].eq(group), :].X
             if issparse(observed):
@@ -192,7 +207,8 @@ def get_fold_de(tf_adata, split, fold, author, cat_col, pert_col, ctrl_pert, alp
                                        treated & obs[pert_col].ne(group)))
             else:
                 context, perturbation = group.split('^', 1)
-                source_group = '{}^{}'.format(context, ctrl_pert)
+                source_arm = 'STIM' if author == 'Kang' and perturbation == ctrl_pert else ctrl_pert
+                source_group = '{}^{}'.format(context, source_arm)
                 references = [('vs_control', source_group, train, train.obs['condition'].eq(source_group))]
                 if author == 'McCauley':
                     references.append(('vs_rest', '{}^other perturbations'.format(context), tf_adata,
@@ -200,7 +216,7 @@ def get_fold_de(tf_adata, split, fold, author, cat_col, pert_col, ctrl_pert, alp
                 if de_contrasts is not None:
                     contrast = de_contrasts[grouping]
                     if contrast == 'cell_type_within_perturbation':
-                        reference_mask = (train_treated & train.obs[pert_col].eq(perturbation) &
+                        reference_mask = (train.obs[pert_col].notna() & train.obs[pert_col].eq(perturbation) &
                                           train.obs[cat_col].ne(context))
                         references = [(contrast, 'other cell types^{}'.format(perturbation), train, reference_mask)]
                     elif contrast in ['vs_control', 'vs_rest']:
@@ -231,7 +247,7 @@ def get_fold_de(tf_adata, split, fold, author, cat_col, pert_col, ctrl_pert, alp
 
 def load_de_features(data_path, author, feature_names, de_contrast, pert_control_grouping,
                      alpha, rank_by, effect_size, frac_de, effect_direction, min_features,
-                     de_contrasts = None, groupings_to_load = None):
+                     de_contrasts = None, groupings_to_load = None, condition_include_control = False):
     """Align full-feature weights and filter features separately for each test group."""
     if not 0 < frac_de <= 1 or rank_by not in ['effect_size', 'fdr', 'significance']:
         raise ValueError('Incorrect DE rank or fraction specified')
@@ -252,6 +268,11 @@ def load_de_features(data_path, author, feature_names, de_contrast, pert_control
         table = table.loc[table['groupby'].isin(selected_groups)]
         if not set(selected_groups).issubset(set(table['groupby'])):
             raise ValueError('Missing requested DE groupings in {}'.format(path))
+        if author == 'Kang' and condition_include_control and 'condition' in selected_groups:
+            conditions = table.loc[table['groupby'].eq('condition')]
+            for fold, entries in conditions.groupby('fold', sort = False):
+                if not {'CTRL', 'STIM'}.issubset(set(entries['group'].str.split('^', n = 1).str[1])):
+                    raise ValueError('Rerun 05B: fold {} needs CTRL and STIM condition DE tables'.format(fold))
         for key, de in table.groupby(['fold', 'groupby', 'group'], sort = False):
             assert de.features.is_unique and set(de.features) == set(feature_names), (
                 'Mismatched features for {}'.format(key))
@@ -370,11 +391,12 @@ def load_baseline_profiles(data_path, author, fold, baseline, tf_adata, test, gr
     return prediction.loc[expected, tf_adata.var_names].groupby(test.obs[group_col], observed = True).mean()
 
 
-def fit_li_mlp(x_ctrl, perturbation_codes, y_perturbed, targets, seed, progress_desc = 'MLP'):
+def fit_li_mlp(x_source, perturbation_codes, y_perturbed, targets, seed, progress_desc = 'MLP'):
     """Fit a pooled fold MLP and return one pseudobulk per held-out group.
 
     Each training pair has a row in `perturbation_codes`. The target mapping
-    provides training control profiles and a one-hot perturbation per test group.
+    provides training source profiles and a one-hot target state per test group.
+    Kang source profiles may be CTRL or STIM according to the prediction direction.
     """
     import torch
     from torch import nn
@@ -394,14 +416,14 @@ def fit_li_mlp(x_ctrl, perturbation_codes, y_perturbed, targets, seed, progress_
     with torch.random.fork_rng(devices = []):
         # Use the same seeded CPU initialization before moving to the training device.
         torch.default_generator.manual_seed(seed)
-        n_features = x_ctrl.shape[1]
+        n_features = x_source.shape[1]
         ctrl_net = block(n_features, 128)
         condition_net = block(perturbation_codes.shape[1], 128)
         output_net = block(128, n_features)
         model = nn.ModuleList([ctrl_net, condition_net, output_net]).to(device)
         optimizer = torch.optim.Adam(model.parameters(), lr = 0.001)
         loss_fn = nn.MSELoss()
-        x = torch.as_tensor(x_ctrl, dtype = torch.float32, device = device)
+        x = torch.as_tensor(x_source, dtype = torch.float32, device = device)
         y = torch.as_tensor(y_perturbed, dtype = torch.float32, device = device)
         pert = torch.as_tensor(perturbation_codes, dtype = torch.float32, device = device)
 
@@ -438,8 +460,8 @@ def fit_li_mlp(x_ctrl, perturbation_codes, y_perturbed, targets, seed, progress_
         model.eval()
         predictions = {}
         with torch.no_grad():
-            for test_group, (target_ctrl, target_code) in targets.items():
-                target = torch.as_tensor(target_ctrl, dtype = torch.float32, device = device)
+            for test_group, (target_source, target_code) in targets.items():
+                target = torch.as_tensor(target_source, dtype = torch.float32, device = device)
                 code = torch.as_tensor(target_code, dtype = torch.float32, device = device).reshape(1, -1)
                 predictions[test_group] = output_net(
                     ctrl_net(target) + condition_net(code)).mean(dim = 0).cpu().numpy()
@@ -447,10 +469,18 @@ def fit_li_mlp(x_ctrl, perturbation_codes, y_perturbed, targets, seed, progress_
 
 
 def fit_li_baseline_predictions(tf_adata, split, author, fold, cat_col, pert_col, ctrl_pert,
-                                 baselines, seed = 888):
-    """Return fold predictions stored in the existing target-barcode row format."""
+                                 baselines, seed = 888, condition_include_control = False):
+    """Return fold predictions stored in the existing target-barcode row format.
+
+    With CTRL targets enabled for Kang, PerturbMean subtracts the transferred
+    STIM-minus-CTRL effect from training STIM profiles. The pooled MLP is trained
+    in both directions using a one-hot target-state code. Context-only baselines
+    retain the original STIM target set.
+    """
     train = tf_adata[split['train_barcodes'], :]
-    test = get_test_adata(tf_adata, split, 'condition', pert_col, ctrl_pert)
+    if condition_include_control and author != 'Kang':
+        raise ValueError('Reverse condition predictions are implemented for Kang')
+    test = get_test_adata(tf_adata, split, 'condition', pert_col, ctrl_pert, condition_include_control)
     train_obs, test_obs = train.obs, test.obs
     train_values = train.to_df().astype(float)
     ctrl_mask = train_obs[pert_col].eq(ctrl_pert)
@@ -468,7 +498,6 @@ def fit_li_baseline_predictions(tf_adata, split, author, fold, cat_col, pert_col
     if 'NoPerturb' in baselines:
         predictions['NoPerturb'].loc[:, :] = ctrl_means.reindex(test_obs[cat_col]).to_numpy()
     if 'ConditionLinear' in baselines:
-        assert author == 'McCauley'
         inputs = [cat_col, pert_col]
         X_train = pd.get_dummies(train_obs[inputs].astype(str))
         supported = test_obs[cat_col].isin(train_obs[cat_col]) & test_obs[pert_col].isin(train_obs[pert_col])
@@ -479,6 +508,7 @@ def fit_li_baseline_predictions(tf_adata, split, author, fold, cat_col, pert_col
             predictions['ConditionLinear'].loc[supported, :] = linear_mod.predict(X_test)
 
     if 'MLP' in baselines or 'PerturbMean' in baselines:
+        bidirectional = author == 'Kang' and condition_include_control
         eligible = train_obs[pert_col].notna() & ~ctrl_mask & train_obs[cat_col].isin(ctrl_means.index)
         training_groups = train_values.loc[eligible].groupby(
             [train_obs[cat_col], train_obs[pert_col]], observed = True, sort = False)
@@ -489,31 +519,55 @@ def fit_li_baseline_predictions(tf_adata, split, author, fold, cat_col, pert_col
             condition_means = training_groups.mean()
             contexts = condition_means.index.get_level_values(cat_col)
             effects = condition_means - ctrl_means.reindex(contexts).to_numpy()
+            if bidirectional:
+                stimulated_means = train_values.loc[train_obs[pert_col].eq('STIM')].groupby(
+                    train_obs[cat_col], observed = True).mean()
             for test_group, (context, perturbation) in test_groups.items():
-                if context not in ctrl_means.index or perturbation not in perturbations:
+                reverse = bidirectional and perturbation == ctrl_pert
+                source_means = stimulated_means if reverse else ctrl_means
+                effect_perturbation = 'STIM' if reverse else perturbation
+                if context not in source_means.index or effect_perturbation not in perturbations:
                     continue
-                other_effects = effects.xs(perturbation, level = pert_col).drop(index = context, errors = 'ignore')
+                other_effects = effects.xs(effect_perturbation, level = pert_col).drop(index = context, errors = 'ignore')
                 if len(other_effects):
                     predictions['PerturbMean'].loc[test_obs['condition'].eq(test_group), :] = (
-                        ctrl_means.loc[context] + other_effects.mean(axis = 0)).to_numpy()
+                        source_means.loc[context] + (-1 if reverse else 1) * other_effects.mean(axis = 0)).to_numpy()
 
         if 'MLP' in baselines:
             controls = {context: values.to_numpy() for context, values in
                         ctrl.groupby(train_obs[cat_col], observed = True, sort = False)}
             codes = dict(zip(perturbations, np.eye(len(perturbations), dtype = np.float32)))
-            targets = {label: (controls[context], codes[perturbation])
-                       for label, (context, perturbation) in test_groups.items()
-                       if context in controls and perturbation in codes}
-            if targets:
+            if bidirectional:
+                states = [ctrl_pert, 'STIM']
+                codes = dict(zip(states, np.eye(len(states), dtype = np.float32)))
+                stimulated = {context: values.to_numpy() for context, values in
+                              train_values.loc[train_obs[pert_col].eq('STIM')].groupby(
+                                  train_obs[cat_col], observed = True, sort = False)}
+                targets = {}
+                for label, (context, perturbation) in test_groups.items():
+                    sources = stimulated if perturbation == ctrl_pert else controls
+                    if context in sources and perturbation in codes:
+                        targets[label] = (sources[context], codes[perturbation])
+            else:
+                targets = {label: (controls[context], codes[perturbation])
+                           for label, (context, perturbation) in test_groups.items()
+                           if context in controls and perturbation in codes}
+            if targets and len(perturbations):
                 rng = np.random.default_rng(seed + fold)
                 x_batches, y_batches, perturbation_batches = [], [], []
                 for (context, perturbation), group in training_groups:
                     source_ctrl = controls[context]
                     source_pert = group.to_numpy()
                     n_samples = min(len(source_ctrl), len(source_pert))
-                    x_batches.append(source_ctrl[rng.choice(len(source_ctrl), size = n_samples, replace = True)])
-                    y_batches.append(source_pert[rng.choice(len(source_pert), size = n_samples, replace = True)])
+                    sampled_ctrl = source_ctrl[rng.choice(len(source_ctrl), size = n_samples, replace = True)]
+                    sampled_pert = source_pert[rng.choice(len(source_pert), size = n_samples, replace = True)]
+                    x_batches.append(sampled_ctrl)
+                    y_batches.append(sampled_pert)
                     perturbation_batches.append(np.broadcast_to(codes[perturbation], (n_samples, len(codes))))
+                    if bidirectional:
+                        x_batches.append(sampled_pert)
+                        y_batches.append(sampled_ctrl)
+                        perturbation_batches.append(np.broadcast_to(codes[ctrl_pert], (n_samples, len(codes))))
 
                 mlp_profiles = fit_li_mlp(
                     np.concatenate(x_batches), np.concatenate(perturbation_batches), np.concatenate(y_batches),
@@ -522,7 +576,10 @@ def fit_li_baseline_predictions(tf_adata, split, author, fold, cat_col, pert_col
                     predictions['MLP'].loc[test_obs['condition'].eq(test_group), :] = profile
 
     for baseline, prediction in predictions.items():
-        missing = test_obs.loc[prediction.isna().all(axis = 1), 'condition'].unique()
+        if baseline in ['ContextMean', 'NoPerturb']:
+            prediction = prediction.loc[test_obs[pert_col].ne(ctrl_pert)].copy()
+            predictions[baseline] = prediction
+        missing = test_obs.loc[prediction.index[prediction.isna().all(axis = 1)], 'condition'].unique()
         if len(missing):
             print('Fold {} | {} | no training reference for {}'.format(fold, baseline, ', '.join(missing)))
 
