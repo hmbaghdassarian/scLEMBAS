@@ -1,0 +1,18 @@
+[
+  {
+    "path": "notebooks/McCauley_2024/05_Training/05Bii_train_cpa.ipynb",
+    "source_sha256": "805a2d605a6cd1a392e0efb7fe8e00b9417ea0ff33c1ec97019ed55c2997d2ce",
+    "training_function_changes": [
+      "Scoped class-weight wrapper call",
+      "New checkpoint directory only"
+    ]
+  },
+  {
+    "path": "notebooks/Kang_2017/04_Training/04Bii_train_cpa.ipynb",
+    "source_sha256": "a162345db4560113522307cbcbe795e7496e2a798c0690b92e008da5bd3dfaf5",
+    "training_function_changes": [
+      "Scoped class-weight wrapper call",
+      "New checkpoint directory only"
+    ]
+  }
+]
