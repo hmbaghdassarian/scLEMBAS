@@ -39,13 +39,13 @@ The helper rejects missing, duplicate or out-of-range training indices, missing 
 
 | File | Change |
 |---|---|
-| `notebooks/cpa_training_weights.py` | Scoped class-weight correction. No new dependencies beyond the existing CPA environment. |
+| `notebooks/baseline_comparisons/cpa_training_weights.py` | Scoped class-weight correction. No new dependencies beyond the existing CPA environment. |
 | `notebooks/McCauley_2024/05_Training/05Bii_train_cpa.ipynb` | Add the helper import and replace the training call. |
 | `notebooks/McCauley_2024/05_Training/05Bii_train_cpa.py` | Matching executable export. |
 | `notebooks/Kang_2017/04_Training/04Bii_train_cpa.ipynb` | Add the helper import and replace the training call. |
-| `notebooks/tests/test_cpa_training_weights.py` | Checks using the actual supplied `CPA.train` function body. |
+| `notebooks/baseline_comparisons/tests/test_cpa_training_weights.py` | Checks using the actual supplied `CPA.train` function body. |
 
-The helper import searches upward from the notebook working directory or script path for the repository's `notebooks/cpa_training_weights.py`. The notebooks retain all original data paths.
+The helper import searches upward from the notebook working directory or script path for the repository's `notebooks/baseline_comparisons/cpa_training_weights.py`. The notebooks retain all original data paths.
 
 ## Checkpoint paths and comparison
 
@@ -85,11 +85,11 @@ No actual GPU model was trained here: the biological data and installed CPA trai
 Run the tests in the CPA environment from the repository root:
 
 ```bash
-python -m unittest discover -s notebooks/tests -p 'test_cpa_training_weights.py' -v
+python -m unittest discover -s notebooks/baseline_comparisons/tests -p 'test_cpa_training_weights.py' -v
 ```
 
 The tests can instead use an extracted CPA source file without installing CPA:
 
 ```bash
-python notebooks/tests/test_cpa_training_weights.py --cpa-source /path/to/cpa/_model.py -v
+python notebooks/baseline_comparisons/tests/test_cpa_training_weights.py --cpa-source /path/to/cpa/_model.py -v
 ```

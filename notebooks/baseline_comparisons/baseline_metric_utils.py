@@ -9,8 +9,8 @@ import numpy as np
 import pandas as pd
 from scipy.spatial.distance import cosine as cosine_distance
 
-LOSS_SCHEMA = 'cpa_sclembas_losses_v3_original_perturbation_rank'
-DEFINITION = 'original_perturbation_cosine_matching_controls;condition_emd;original_perturbation_rank_fold_mean'
+LOSS_SCHEMA = 'cpa_sclembas_losses_v4_energy_mmd'
+DEFINITION = 'original_perturbation_cosine_matching_controls;condition_emd_energy_mmd;original_perturbation_rank_fold_mean'
 
 # Read-only copies of the reference rules; avoid importing the plotting/training modules.
 REFERENCE_SCHEMA = 'datasetwide_direct_group_v2'
@@ -166,12 +166,17 @@ def check_loss_dependencies(include_plots=True):
         raise ImportError('Metric runtime check found all of the following problems:\n' + '\n'.join(failures))
     torch = loaded['torch']
     samples_loss = loaded['geomloss'].SamplesLoss('sinkhorn', p=2, blur=.05, backend='tensorized')
+    energy_loss = loaded['geomloss'].SamplesLoss('energy', backend='tensorized')
     with torch.no_grad():
         points = torch.tensor([[0., 0.], [.2, .3]])
         identical = samples_loss(points, points)
         shifted = samples_loss(points, points+1.)
+        energy_identical = energy_loss(points, points)
+        energy_shifted = energy_loss(points, points+1.)
     if not (torch.isfinite(identical).item() and torch.isfinite(shifted).item() and shifted.item() > identical.item()):
         raise RuntimeError('GeomLoss/Torch CPU smoke check failed.')
+    if not (torch.isfinite(energy_shifted).item() and energy_shifted.item()>energy_identical.item()):
+        raise RuntimeError('GeomLoss energy/Torch CPU smoke check failed.')
     report = {}
     for name, module in loaded.items():
         root = name.split('.')[0]
@@ -331,6 +336,7 @@ def export_comparison_losses(data_path, author, model, device='auto', sinkhorn_b
         DATASETS, Settings, dense, read_dataset, read_splits, read_adata,
         load_sclembas_fold, align_prediction, make_sinkhorn, feature_transform,
     )
+    from distribution_metric_utils import make_distribution_loss, feature_selector
     runtime = check_loss_dependencies()
     sinkhorn_backend = _metric_backend(sinkhorn_backend)
 
@@ -369,6 +375,8 @@ def export_comparison_losses(data_path, author, model, device='auto', sinkhorn_b
     record_input(__file__)
     import cpa_comparison_utils
     record_input(cpa_comparison_utils.__file__)
+    import distribution_metric_utils
+    record_input(distribution_metric_utils.__file__)
     manifest = dict(schema=LOSS_SCHEMA, definition=DEFINITION, completed=False, author=author, model=model,
                     runtime=runtime, sinkhorn_backend=sinkhorn_backend,
                     drf_run_id=reference_run_id, reference_grouping='condition',
@@ -378,25 +386,9 @@ def export_comparison_losses(data_path, author, model, device='auto', sinkhorn_b
     manifest_path.write_text(json.dumps(manifest, indent=2))
 
     def fresh_feature_selector(data, target_obs, author, fold, groupby, group, contrast, audit):
-        """Recompute observed DE for this exact scoring target, not an old DE export."""
-        cfg = DATASETS[author]
-        reference = grouped_reference_mask(data.obs, target_obs, contrast, author,
-                                           cfg['cat_col'], cfg['pert_col'], 'CTRL')
-        if not reference.any():
-            return dict(weights=None, mask=None, reason='Selected DE contrast has no reference cells')
-        de = get_de(dense(data[target_obs.index].X).astype(float), dense(data[reference].X).astype(float),
-                    data.var_names, de_alpha, 'effect_size')
-        de['rank'] = np.arange(1, len(de)+1)
-        de['weight'] = get_weighting(de.cliffs_delta)
-        weights = de.set_index('features').loc[data.var_names, 'weight'].to_numpy(dtype=float)
-        ordered = de.assign(abs_effect=de.cliffs_delta.abs()).sort_values(['abs_effect', 'rank'], ascending=[False, True])
-        eligible = ordered.MWU_fdr.le(de_alpha) & ordered.abs_effect.ge(de_effect_size)
-        chosen = ordered.loc[eligible, 'features'].iloc[:int(np.floor(de_fraction*data.n_vars))]
-        mask = data.var_names.isin(chosen) if len(chosen) >= de_min_features else None
-        de['selected_for_DE_scoring'] = de.features.isin(chosen) if mask is not None else False
-        audit.append(de.assign(author=author, fold=fold, groupby=groupby, group=str(group),
-                               de_contrast=contrast, n_target=len(target_obs), n_reference=int(reference.sum())))
-        return dict(weights=weights, mask=mask, reason='')
+        return feature_selector(data, target_obs, author, fold, groupby, group, contrast, audit,
+            dict(alpha=de_alpha, effect_size=de_effect_size, fraction=de_fraction,
+                 min_features=de_min_features, effect_direction='both', rank_by='effect_size'))
 
     def query_transform(mode, selector, n_features):
         if mode == 'Weighted' and selector['weights'] is None:
@@ -456,23 +448,24 @@ def export_comparison_losses(data_path, author, model, device='auto', sinkhorn_b
             selector = fresh_feature_selector(data, target, author, fold, 'condition', condition, contrast, audit)
             for mode in feature_modes:
                 transform = query_transform(mode, selector, data.n_vars)
-                for name in predictions:
-                    value, reason = np.nan, ''
-                    if transform is None:
-                        reason = selector['reason'] or 'Fewer than the minimum eligible DE features'
-                    else:
-                        mask, scale = transform
-                        a, p = A[condition][:, mask], P[name][condition][:, mask]
-                        if mode == 'Weighted':
-                            a, p = a*scale.astype(a.dtype), p*scale.astype(p.dtype)
-                        value = emd(a, p)
-                        if not np.isfinite(value):
-                            reason = 'Undefined EMD'
-                    rows.append(dict(author=author, fold=fold, group=condition, scoring_unit='condition',
-                        metric='EMD', feature_mode=mode, model_type=name, loss=value, reason=reason,
-                        n_features=0 if transform is None else int(transform[0].sum()),
-                        selected_delta_reference=delta_references['condition'], de_contrast=contrast,
-                        cosine_origin='not_applicable', reference_grouping='condition'))
+                for metric, evaluate in emd.items():
+                    for name in predictions:
+                        value, reason = np.nan, ''
+                        if transform is None:
+                            reason = selector['reason'] or 'Fewer than the minimum eligible DE features'
+                        else:
+                            mask, scale = transform
+                            a, p = A[condition][:, mask], P[name][condition][:, mask]
+                            if mode == 'Weighted':
+                                a, p = a*scale.astype(a.dtype), p*scale.astype(p.dtype)
+                            value = evaluate(a, p)
+                            if not np.isfinite(value):
+                                reason = 'Undefined '+metric
+                        rows.append(dict(author=author, fold=fold, group=condition, scoring_unit='condition',
+                            metric=metric, feature_mode=mode, model_type=name, loss=value, reason=reason,
+                            n_features=0 if transform is None else int(transform[0].sum()),
+                            selected_delta_reference=delta_references['condition'], de_contrast=contrast,
+                            cosine_origin='not_applicable', reference_grouping='condition'))
 
         # Exactly the original McCauley random-baseline geometry, including perturbation pooling.
         # Kang's original notebook omits this cosine comparison; keep it unavailable.
@@ -526,7 +519,7 @@ def export_comparison_losses(data_path, author, model, device='auto', sinkhorn_b
     def calculate_cpa_scores():
         records = []
         settings = Settings(include_reduced=False, device=metric_device, sinkhorn_backend=sinkhorn_backend)
-        emd = make_sinkhorn(settings)
+        emd = {m:make_distribution_loss(m, metric_device, sinkhorn_backend) for m in ['EMD','EnergyMMD']}
         for author in authors:
             print('{} / {}: recomputing metrics from current saved predictions'.format(author, model))
             cfg = DATASETS[author]
@@ -595,7 +588,7 @@ def load_comparison_losses(data_path, author, model, expected_de_settings=None):
     if expected_de_settings is None:
         expected_de_settings = dict(alpha=.05, effect_size=.15, fraction=.20, min_features=10,
                                     effect_direction='both', rank_by='effect_size')
-    cpa_metrics = ['EMD', 'Rank', 'Cosine residual']
+    cpa_metrics = ['EMD', 'EnergyMMD', 'Rank', 'Cosine residual']
     feature_modes = ['Global', 'Weighted', 'DE-filtered']
     def record_input(path):
         path = Path(path).resolve()
@@ -653,7 +646,7 @@ def load_comparison_losses(data_path, author, model, expected_de_settings=None):
             or 'rank_aggregation' not in table or not rank_rows.rank_aggregation.eq('arithmetic_mean_per_fold').all()):
             raise ValueError('Expected original perturbation rank averaged within each of the five folds.')
         table['loss'] = pd.to_numeric(table.loss, errors='raise')
-        table['reason'] = table.reason.fillna('')
+        table['reason'] = table.reason.astype(object).fillna('')
         table['source_file'] = str(path)
         return table
     return read_prediction_scores(author, model)

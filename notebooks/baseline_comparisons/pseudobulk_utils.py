@@ -536,7 +536,7 @@ def align_perturbation_profiles(prediction, test, pert_col):
     return prediction.loc[labels].set_axis(labels.index)
 
 
-def fit_li_mlp(x_source, perturbation_codes, y_perturbed, targets, seed, progress_desc = 'MLP'):
+def fit_li_mlp(x_source, perturbation_codes, y_perturbed, targets, seed, progress_desc = 'MLP', return_details = False):
     """Fit a pooled fold MLP and return one pseudobulk per held-out group.
 
     Each training pair has a row in `perturbation_codes`. The target mapping
@@ -604,17 +604,25 @@ def fit_li_mlp(x_source, perturbation_codes, y_perturbed, targets, seed, progres
 
         model.eval()
         predictions = {}
+        cell_predictions = {}
         with torch.no_grad():
             for test_group, (target_source, target_code) in targets.items():
                 target = torch.as_tensor(target_source, dtype = torch.float32, device = device)
                 code = torch.as_tensor(target_code, dtype = torch.float32, device = device).reshape(1, -1)
-                predictions[test_group] = output_net(
-                    ctrl_net(target) + condition_net(code)).mean(dim = 0).cpu().numpy()
+                cells = output_net(ctrl_net(target) + condition_net(code))
+                predictions[test_group] = cells.mean(dim = 0).cpu().numpy()
+                if return_details:
+                    cell_predictions[test_group] = cells.cpu().numpy()
+        if return_details:
+            return predictions, dict(cell_predictions=cell_predictions, mean_predictions=predictions,
+                state_dict={k:v.detach().cpu() for k,v in model.state_dict().items()},
+                seed=int(seed), n_codes=perturbation_codes.shape[1], training_mses=best_mses,
+                n_parameters=sum(p.numel() for p in model.parameters()))
         return predictions
 
 
 def fit_li_baseline_predictions(tf_adata, split, author, fold, cat_col, pert_col, ctrl_pert,
-                                 baselines, seed = 888, condition_include_control = False):
+                                 baselines, seed = 888, condition_include_control = False, single_cell_output_path = None):
     """Return fold predictions stored in the existing target-barcode row format.
 
     With CTRL targets enabled for Kang, PerturbMean subtracts the transferred
@@ -716,7 +724,12 @@ def fit_li_baseline_predictions(tf_adata, split, author, fold, cat_col, pert_col
 
                 mlp_profiles = fit_li_mlp(
                     np.concatenate(x_batches), np.concatenate(perturbation_batches), np.concatenate(y_batches),
-                    targets, int(rng.integers(2**31)), progress_desc = 'Fold {} | MLP | pooled'.format(fold))
+                    targets, int(rng.integers(2**31)), progress_desc = 'Fold {} | MLP | pooled'.format(fold),
+                    return_details = single_cell_output_path is not None)
+                if single_cell_output_path is not None:
+                    mlp_profiles, cell_details = mlp_profiles
+                    save_mlp_single_cell_predictions(single_cell_output_path, cell_details,
+                                                     tf_adata, split, author, fold)
                 for test_group, profile in mlp_profiles.items():
                     predictions['MLP'].loc[test_obs['condition'].eq(test_group), :] = profile
 
@@ -1109,3 +1122,94 @@ def write_combined_reference_sensitivity(data_path, loss_source = 'pertestgroup'
             return
     return write_ranked_reference_sensitivity(data_path, loss_source = loss_source,
         test_type = test_type, fdr_alpha = fdr_alpha)
+
+MLP_CELL_SCHEMA = 'li_mlp_single_cell_v1'
+
+
+def mlp_single_cell_prediction_path(data_path, author, fold):
+    return str(Path(data_path)/'interim'/f'{author}_fold{fold}_MLPbaseline_single_cell.npz')
+
+
+def _mlp_training_signature(data, split, features):
+    import hashlib
+    values = data[split['train_barcodes'],features].to_df().to_numpy(dtype=np.float64)
+    labels = data.obs.loc[split['train_barcodes'],'condition'].astype(str).tolist()
+    digest = hashlib.sha256(np.ascontiguousarray(values).tobytes())
+    digest.update(json.dumps(dict(train=split['train_barcodes'],test=split['test_barcodes'],
+                                  features=list(features),labels=labels),sort_keys=True).encode())
+    return digest.hexdigest()
+
+
+def save_mlp_single_cell_predictions(path, details, data, split, author, fold):
+    import hashlib
+    import torch
+    path = Path(path);path.parent.mkdir(parents=True,exist_ok=True)
+    conditions = sorted(details['cell_predictions'])
+    if set(conditions) != set(split['test_conds']):
+        raise ValueError('Single-cell MLP artifacts must cover all held-out conditions; enable both Kang arms.')
+    arrays = dict(feature_names=np.asarray(data.var_names,dtype=str),conditions=np.asarray(conditions,dtype=str))
+    for i,condition in enumerate(conditions):
+        values = details['cell_predictions'][condition]
+        if not np.isfinite(values).all():
+            raise ValueError('Nonfinite single-cell MLP predictions.')
+        context,state = condition.split('^',1)
+        source = ('STIM' if state=='CTRL' else 'CTRL') if author=='Kang' else 'CTRL'
+        train_obs = data.obs.loc[split['train_barcodes']]
+        barcodes = train_obs.index[train_obs.condition.astype(str).eq(context+'^'+source)]
+        if len(barcodes) != len(values):
+            raise ValueError('MLP source barcodes do not match cell-level output rows.')
+        arrays[f'prediction_{i}'] = values
+        arrays[f'source_barcodes_{i}'] = np.asarray(barcodes,dtype=str)
+        arrays[f'mean_prediction_{i}'] = details['mean_predictions'][condition]
+    temporary = path.with_suffix('.tmp.npz')
+    with temporary.open('wb') as handle:
+        np.savez_compressed(handle,**arrays)
+    temporary.replace(path)
+    weights_path = path.with_suffix('.pt')
+    temporary_weights = weights_path.with_suffix('.tmp.pt')
+    torch.save(dict(state_dict=details['state_dict'],seed=details['seed'],
+                    n_features=data.n_vars,n_codes=details['n_codes']),temporary_weights)
+    temporary_weights.replace(weights_path)
+    meta = dict(schema=MLP_CELL_SCHEMA,completed=True,author=author,fold=fold,seed=details['seed'],
+                n_parameters=details['n_parameters'],training_mses=details['training_mses'],
+                training_signature=_mlp_training_signature(data,split,list(data.var_names)),
+                feature_names=list(data.var_names),train_barcodes=list(split['train_barcodes']),
+                test_barcodes=list(split['test_barcodes']),conditions=conditions,
+                prediction_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                weights_sha256=hashlib.sha256(weights_path.read_bytes()).hexdigest())
+    tmp = path.with_suffix('.tmp.json');tmp.write_text(json.dumps(meta,indent=2));tmp.replace(path.with_suffix('.json'))
+
+
+def mlp_single_cell_prediction_matches(path, data, split):
+    import hashlib
+    path = Path(path)
+    try:
+        meta = json.loads(path.with_suffix('.json').read_text())
+        features = meta['feature_names']
+        return (meta.get('schema')==MLP_CELL_SCHEMA and meta.get('completed') is True and
+                meta['train_barcodes']==list(split['train_barcodes']) and
+                meta['test_barcodes']==list(split['test_barcodes']) and
+                set(features)==set(data.var_names) and len(features)==data.n_vars and
+                meta['training_signature']==_mlp_training_signature(data,split,features) and
+                meta['prediction_sha256']==hashlib.sha256(path.read_bytes()).hexdigest() and
+                meta['weights_sha256']==hashlib.sha256(path.with_suffix('.pt').read_bytes()).hexdigest())
+    except (OSError,ValueError,KeyError):
+        return False
+
+
+def load_mlp_single_cell_predictions(path, data, split):
+    if not mlp_single_cell_prediction_matches(path,data,split):
+        raise ValueError('Missing/stale canonical MLP cell outputs: rerun 04/05Biv baseline training.')
+    result = {}
+    with np.load(path,allow_pickle=False) as archive:
+        order = pd.Index(archive['feature_names'].astype(str)).get_indexer(data.var_names)
+        if (order<0).any():
+            raise ValueError('MLP feature mismatch.')
+        for i,condition in enumerate(archive['conditions'].astype(str)):
+            cells = archive[f'prediction_{i}'][:,order]
+            mean = archive[f'mean_prediction_{i}'][order]
+            np.testing.assert_allclose(cells.mean(axis=0),mean,rtol=1e-4,atol=1e-5)
+            result[condition] = dict(prediction=cells,source_barcodes=archive[f'source_barcodes_{i}'].astype(str))
+    if set(result)!=set(split['test_conds']):
+        raise ValueError('MLP outputs do not cover this fold.')
+    return result

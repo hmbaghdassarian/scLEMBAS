@@ -78,12 +78,12 @@ def summarize_prediction_scores(scores, correction='within_metric', fdr_alpha=.1
                                 uncorrected_alpha=.05, loss_source='pertestgroup', test_type='one-sided'):
     rows = []
     for author in scores.author.drop_duplicates():
-        for metric in ['EMD', 'Rank', 'Cosine residual']:
+        for metric in ['EMD', 'EnergyMMD', 'Rank', 'Cosine residual']:
             for mode in ['Global', 'Weighted', 'DE-filtered']:
                 subset = scores.loc[scores.author.eq(author) & scores.metric.eq(metric) & scores.feature_mode.eq(mode)]
                 result = paired_statistics(subset, 'CPA', metric == 'Rank', loss_source, test_type)
                 unit = 'fold' if metric == 'Rank' else 'perturbation' if metric == 'Cosine residual' else 'condition'
-                grouping = 'condition' if metric == 'EMD' else 'perturbation'
+                grouping = 'condition' if metric in ['EMD','EnergyMMD'] else 'perturbation'
                 result.update(author=author, comparison='CPA', baseline='CPA', grouping=grouping, scoring_unit=unit,
                               metric=metric, metric_family=metric, feature_mode=mode,
                               reason='; '.join(sorted(set(subset.reason.dropna())-{''})))

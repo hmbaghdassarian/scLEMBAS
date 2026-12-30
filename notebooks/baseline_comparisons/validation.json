@@ -1,0 +1,26 @@
+{
+  "status": "passed",
+  "synthetic_integration_tests": 7,
+  "existing_cpa_weight_regression_tests": 5,
+  "datasets": [
+    "McCauley",
+    "Kang"
+  ],
+  "folds_per_dataset": 5,
+  "positive_control_repeats_in_test": 2,
+  "positive_control_repeats_in_delivery": 20,
+  "changed_notebooks_schema_validated": 21,
+  "plain_code_cells_compiled": 186,
+  "original_02_statistical_logic_unchanged": true,
+  "original_paired_statistics_and_correction_unchanged": true,
+  "original_rank_and_cosine_kernels_unchanged": true,
+  "original_mlp_mean_predictions_exact_parity": true,
+  "observed_selectors_exact_parity": true,
+  "new_notebook_empty_namespace_execution": true,
+  "main_summary_configuration_and_cpa_mmd_executed": true,
+  "legacy_full_and_pls_mmd_exports_executed": true,
+  "metric_formula_and_point_measure_equivalence": true,
+  "biological_data_run": false,
+  "gpu_and_cpa_neural_inference_run": false,
+  "core_model_package_unchanged": true
+}
